@@ -1,26 +1,56 @@
-// The default is to run the generated matcher against an input file and print the number of matches.
+// Generate a line matcher from a bunch of line matching specs.
+//
+// Usage:
+//	genmatch spec-file matcher-file
+//
+// The spec file has lines with <pattern><sep><category> where <sep> is one or more tab characters,
+// <category> is any string, and <pattern> is a glob.  The ordering of globs does not matter.
+//
+// When run, the matcher accepts a string of input and returns a nonempty <category> string if the
+// line matches and an empty line otherwise.  The returned string characterizes its match.  There
+// are a great many input strings and the speed of the matcher is important.
+//
+// Recall the semantics of a glob: '*' matches zero or more characters except '/' and '?' matches
+// any one character except '/'.  Notably, '.' is taken literally; these are not regexes.
+//
+// The specs and input are highly specialized and the matcher is allowed to make use of some of the
+// following facts to optimize the matching:
+//
+// - In almost all cases, "*" appears only at the beginning and end of patterns (if that) and "?"
+//   does not appear at all.
+// - In only a few cases, there are "?" and "*" internal to a pattern.
+// - In many cases, the pattern starts with not just "*" but "*/" and frequently ends with not just
+//   "*" but "/*".
+// - In the normal case, *almost every* input string will be matched by a pattern that has no
+//   wildcards except at the beginning and end (ie by a literal substring).
+// - There is a large number of distinct <categories>.
+// - Many inputs are repeated, and typically if a pattern matches two strings s1 and s2 then s1==s2
 package main
 
 import (
 	"bufio"
-	"flag"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
 )
 
-var (
-	generateFlag = flag.Bool("g", false, "Read stdin for patterns, print code")
-)
-
 func main() {
-	flag.Parse()
-	if *generateFlag {
-		generateMatcher()
-	} else {
-		runMatcher()
-	}
+	args := FlagParse("matchgen", "spec-file", "matcher-file")
+	simple, complex := readInput(args[0])
+
+	// The matcher will use an automaton to match all simple cases and generate the category string,
+	// and if that fails to find a match it will fall back to matching all the complex cases, one
+	// after the other.  This is probably good enough.  For the most part, every input character is
+	// examined at most once.
+	//
+	// The easy way to do this is to build an NFA with separate non-mergeable accepting states for
+	// all the patterns, then convert that to a DFA, then generate goto-heavy code from that.  DFA
+	// minimization is probably not important?
+	//
+	// The input will have a separate synthesized token for start-of-input and another one for
+	// end-of-input, which will be matched by the automaton for suffix and prefix matches.
+	generateMatcher()
 }
 
 type simpl struct {
@@ -34,40 +64,16 @@ type compl struct {
 	key string
 }
 
-func generateMatcher() {
-	// The input has lines with <expr><sep><category> where <sep> is one or more tab characters,
-	// <category> is any string, and <expr> looks like a glob to me.  In almost all cases, * appear
-	// only at the beginning and end of strings (if that).  In a few cases, there are ? and *
-	// internal to a string.  I'm fairly sure . is meant to be taken literally.  It's UNCLEAR if
-	// ordering matters.  Let's assume for now it does not - if it does, then it can be fixed.
-	//
-	// We generate a matcher that first tests with a simple automaton, and this handles ascii
-	// prefix, infix, suffix, and exact matches.  If need be, it falls back to a globber.  The trick
-	// is to know, when we enter a failure state, whether globbing is needed.  That will take a
-	// little more work but probably amounts to looking for substrings of the glob and recording
-	// somehow in the state machine whether those are encountered during matching.
-	//
-	// The normal situation is that *almost every* simple match hits and that the final state
-	// determines the mapping of the match.
-	//
-	// Note most are infix so there's not much to be gained from handling prefix/suffix specially.
-	//
-	// I think there's really no reason not to just build the dfa and then run it, even though there
-	// are other strategies that would work.
-	//
-	// to generate the dfa, it's easiest to generate the nfa and convert, groan.
-	//
-	// we could generate infix matches and then add logic for prefix/suffix.  this is dead simple:
-	// we can construct the dfa directly?  and HOW DO WE TRACK THE STATE SO THAT WE CAN EMIT THE
-	// RIGHT KEY?
-	//
-	// Note there is no backtracking, but there are sets of possibilities...
-	//
-	//  ac, abc, ace =>
-	//
-	//  a => { c => { $ => {}, e => {} }, b => { c => {} } }
+// Read input and sort into simple and complex cases, where simple cases are ascii and have at most
+// a * at the beginning and end; every other case is complex.
+func readInput(filename string) ([]*simpl, []*compl) {
+	inf, err := os.Open(filename)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer inf.Close()
 
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(inf)
 	var simple []*simpl
 	var complex []*compl
 	simpleRe := regexp.MustCompile(`^(\*?)([^*?]+)(\*?)$`)
@@ -92,6 +98,34 @@ func generateMatcher() {
 	// for _, c := range simple {
 	// 	fmt.Println(c.s, c.prefix, c.suffix, c.key)
 	// }
+
+	return simple, complex
+}
+
+func blan() {
+	// We generate a matcher that first tests with a simple automaton, and this handles ascii
+	// prefix, infix, suffix, and exact matches.  If need be, it falls back to a globber.  The trick
+	// is to know, when we enter a failure state, whether globbing is needed.  That will take a
+	// little more work but probably amounts to looking for substrings of the glob and recording
+	// somehow in the state machine whether those are encountered during matching.
+	//
+	//
+	// Note most are infix so there's not much to be gained from handling prefix/suffix specially.
+	//
+	// I think there's really no reason not to just build the dfa and then run it, even though there
+	// are other strategies that would work.
+	//
+	// to generate the dfa, it's easiest to generate the nfa and convert, groan.
+	//
+	// we could generate infix matches and then add logic for prefix/suffix.  this is dead simple:
+	// we can construct the dfa directly?  and HOW DO WE TRACK THE STATE SO THAT WE CAN EMIT THE
+	// RIGHT KEY?
+	//
+	// Note there is no backtracking, but there are sets of possibilities...
+	//
+	//  ac, abc, ace =>
+	//
+	//  a => { c => { $ => {}, e => {} }, b => { c => {} } }
 
 	var tree node
 	for _, s := range simple {
