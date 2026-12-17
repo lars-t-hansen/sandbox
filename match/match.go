@@ -35,14 +35,19 @@ import (
 	"strings"
 )
 
+// TODO: testing
+// - probably a file with a very large number of strings taken from the exe fields of process records
+// - but this is not running on fox or anywhere currently
+// - must wait for sonar data from saga
+
 func main() {
 	args := FlagParse("matchgen", "spec-file", "matcher-file")
 	simple, complex := readInput(args[0])
 
-	// The matcher will use an automaton to match all simple cases and generate the category string,
-	// and if that fails to find a match it will fall back to matching all the complex cases, one
-	// after the other.  This is probably good enough.  For the most part, every input character is
-	// examined at most once.
+	// The generated matcher will use an automaton to match all simple cases and return the category
+	// string, and if that fails to find a match it will fall back to matching all the complex
+	// cases, one after the other.  This is probably good enough.  In the common case, every input
+	// character will be examined at most once.
 	//
 	// The easy way to do this is to build an NFA with separate non-mergeable accepting states for
 	// all the patterns, then convert that to a DFA, then generate goto-heavy code from that.  DFA
@@ -50,57 +55,12 @@ func main() {
 	//
 	// The input will have a separate synthesized token for start-of-input and another one for
 	// end-of-input, which will be matched by the automaton for suffix and prefix matches.
-	generateMatcher()
+
+	dfa := generateDfa(simple)
+	fallback := generateFallback(complex)
+	...
 }
 
-type simpl struct {
-	prefix, suffix bool
-	s              string
-	key            string
-}
-
-type compl struct {
-	s   string
-	key string
-}
-
-// Read input and sort into simple and complex cases, where simple cases are ascii and have at most
-// a * at the beginning and end; every other case is complex.
-func readInput(filename string) ([]*simpl, []*compl) {
-	inf, err := os.Open(filename)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer inf.Close()
-
-	scanner := bufio.NewScanner(inf)
-	var simple []*simpl
-	var complex []*compl
-	simpleRe := regexp.MustCompile(`^(\*?)([^*?]+)(\*?)$`)
-	for scanner.Scan() {
-		a, b, _ := strings.Cut(scanner.Text(), "\t")
-		b = strings.TrimSpace(b)
-		if m := simpleRe.FindStringSubmatch(a); m != nil {
-			if isAscii(m[2]) {
-				simple = append(simple, &simpl{prefix: m[1] != "", suffix: m[3] != "", s: m[2], key: b})
-			} else {
-				complex = append(complex, &compl{a, b})
-			}
-		} else {
-			complex = append(complex, &compl{a, b})
-		}
-	}
-
-	// for _, c := range complex {
-	// 	fmt.Println(c.s)
-	// }
-
-	// for _, c := range simple {
-	// 	fmt.Println(c.s, c.prefix, c.suffix, c.key)
-	// }
-
-	return simple, complex
-}
 
 func blan() {
 	// We generate a matcher that first tests with a simple automaton, and this handles ascii
@@ -310,3 +270,60 @@ func runMatcher() {
 // "bc" -c-> ""
 // "bc" -d-> ""
 // "abc" -$-> "bc"  ????
+
+type lineno struct {
+	line int
+}
+
+type simpl struct {
+	line           lineno
+	prefix, suffix bool
+	s              string
+	key            string
+}
+
+type compl struct {
+	line lineno
+	s    string
+	key  string
+}
+
+// Read input and sort into simple and complex cases, where simple cases are ascii and have at most
+// a * at the beginning and end; every other case is complex.
+func readInput(filename string) ([]*simpl, []*compl) {
+	inf, err := os.Open(filename)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer inf.Close()
+
+	scanner := bufio.NewScanner(inf)
+	var simple []*simpl
+	var complex []*compl
+	simpleRe := regexp.MustCompile(`^(\*?)([^*?]+)(\*?)$`)
+	var line int
+	for scanner.Scan() {
+		line++
+		a, b, _ := strings.Cut(scanner.Text(), "\t")
+		b = strings.TrimSpace(b)
+		if m := simpleRe.FindStringSubmatch(a); m != nil {
+			if isAscii(m[2]) {
+				simple = append(simple, &simpl{line: lineno{line}, prefix: m[1] != "", suffix: m[3] != "", s: m[2], key: b})
+			} else {
+				complex = append(complex, &compl{line: lineno{line}, a, b})
+			}
+		} else {
+			complex = append(complex, &compl{line: lineno{line}, a, b})
+		}
+	}
+
+	// for _, c := range complex {
+	// 	fmt.Println(c.s)
+	// }
+
+	// for _, c := range simple {
+	// 	fmt.Println(c.s, c.prefix, c.suffix, c.key)
+	// }
+
+	return simple, complex
+}
